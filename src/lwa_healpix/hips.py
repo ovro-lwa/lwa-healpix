@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Literal
+from typing import Callable, Literal
 
 import shutil
 from importlib import resources
@@ -24,6 +24,7 @@ from .hips_moc import (
     wavelength_range_from_freq,
     write_hips3d_moc,
 )
+from .quantize_hips import convert as _quantize_hips
 
 # Honest provenance strings for HiPS3D ``properties`` (not Hipsgen output).
 _HIPS3D_BUILDER = "astropy/reproject via lwa-healpix"
@@ -41,6 +42,7 @@ __all__ = [
     "fits_to_hips",
     "fits_to_hips_cube",
     "healpix_to_hips",
+    "quantize_hips",
     "upgrade_hips",
     "upgrade_hips3d",
 ]
@@ -294,6 +296,78 @@ def _finalize_hips2d_properties(output_directory: Path) -> None:
     save_properties(str(output_directory), props)
 
 
+_HIPS_STAGING_DIRNAME = "_hips_staging"
+
+
+def quantize_hips(
+    input_directory: str | Path,
+    output_directory: str | Path,
+    *,
+    compress_level: int = 9,
+) -> None:
+    """Write a 16-bit integer copy of a float 2-D HiPS with ``.fits.gz`` tiles.
+
+    All tiles share one linear ``BSCALE``/``BZERO`` spanning the full data
+    range (Aladin Lite applies the scaling from a single tile to the whole
+    survey); NaN pixels become ``BLANK``.  Each ``.fits`` tile gets a
+    pre-compressed ``.fits.gz`` sibling for servers that support static
+    gzip.  Non-tile files are copied and ``hips_pixel_bitpix`` is set to 16.
+    *input_directory* is left unchanged.
+
+    Parameters
+    ----------
+    input_directory : str or Path
+        Root of an existing float32/float64 image HiPS.
+    output_directory : str or Path
+        Destination directory.
+    compress_level : int, optional
+        gzip compression level for the ``.fits.gz`` tiles.  Default is 9.
+    """
+    _quantize_hips(input_directory, output_directory, level=compress_level)
+
+
+def _write_hips2d(
+    output_directory: Path,
+    build: Callable[[Path], None],
+    *,
+    compress: bool,
+    compress_level: int,
+) -> None:
+    """Run *build* to create tiles, then finalize metadata and the viewer.
+
+    With *compress*, tiles are built in ``_hips_staging/`` next to
+    *output_directory* and quantized into place with :func:`quantize_hips`.
+    """
+    if not compress:
+        build(output_directory)
+        _finalize_hips2d_properties(output_directory)
+        _copy_index_html(output_directory)
+        return
+
+    if output_directory.exists():
+        msg = f"Output directory {output_directory} already exists"
+        raise FileExistsError(msg)
+    staging_root = output_directory.parent / _HIPS_STAGING_DIRNAME
+    staging = staging_root / output_directory.name
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging_root.mkdir(parents=True, exist_ok=True)
+    try:
+        build(staging)
+        _finalize_hips2d_properties(staging)
+        _copy_index_html(staging)
+        quantize_hips(staging, output_directory, compress_level=compress_level)
+    except BaseException:
+        shutil.rmtree(output_directory, ignore_errors=True)
+        raise
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+        try:
+            staging_root.rmdir()
+        except OSError:
+            pass
+
+
 def upgrade_hips(
     output_directory: str | Path,
     *,
@@ -474,6 +548,8 @@ def healpix_to_hips(
     threads: bool = True,
     cut_percentiles: tuple[float, float] | None = (1.0, 99.0),
     properties: dict[str, str] | None = None,
+    compress: bool = False,
+    compress_level: int = 9,
 ) -> None:
     """Reproject a HEALPix map to a CAR grid and generate HiPS tiles.
 
@@ -502,6 +578,11 @@ def healpix_to_hips(
     properties : dict or None, optional
         Extra HiPS properties. An explicit ``hips_pixel_cut`` overrides
         *cut_percentiles*.
+    compress : bool, optional
+        If ``True``, store tiles as 16-bit integers with ``.fits.gz`` copies
+        (see :func:`quantize_hips`). Default is ``False`` (float32 tiles).
+    compress_level : int, optional
+        gzip level used when *compress* is ``True``. Default is 9.
     """
     hips_frame = _normalize_hips_frame(coord_frame)
     flat_array, header = _reproject_healpix_to_car(
@@ -516,17 +597,20 @@ def healpix_to_hips(
         cut_percentiles,
     )
 
-    reproject_to_hips(
-        (flat_array, header),
-        output_directory=str(output_directory),
-        coord_system_out=hips_frame,
-        reproject_function=reproject_interp,
-        threads=threads,
-        properties=hips_properties,
-    )
+    def build(directory: Path) -> None:
+        reproject_to_hips(
+            (flat_array, header),
+            output_directory=str(directory),
+            coord_system_out=hips_frame,
+            reproject_function=reproject_interp,
+            threads=threads,
+            properties=hips_properties,
+        )
 
-    _finalize_hips2d_properties(output_directory)
-    _copy_index_html(output_directory)
+    _write_hips2d(
+        output_directory, build,
+        compress=compress, compress_level=compress_level,
+    )
 
 
 def fits_to_hips(
@@ -539,6 +623,8 @@ def fits_to_hips(
     threads: bool = True,
     cut_percentiles: tuple[float, float] | None = (1.0, 99.0),
     properties: dict[str, str] | None = None,
+    compress: bool = False,
+    compress_level: int = 9,
 ) -> None:
     """Generate 2-D HiPS tiles from a FITS image.
 
@@ -570,6 +656,11 @@ def fits_to_hips(
         Extra key/value pairs to write into the HiPS ``properties``
         file (e.g. ``obs_title``, ``creator_did``). An explicit
         ``hips_pixel_cut`` overrides *cut_percentiles*.
+    compress : bool, optional
+        If ``True``, store tiles as 16-bit integers with ``.fits.gz`` copies
+        (see :func:`quantize_hips`). Default is ``False`` (float32 tiles).
+    compress_level : int, optional
+        gzip level used when *compress* is ``True``. Default is 9.
     """
     output_directory = Path(output_directory)
     hips_properties = _properties_with_percentile_cuts(
@@ -578,19 +669,22 @@ def fits_to_hips(
         cut_percentiles,
     )
 
-    reproject_to_hips(
-        input_data,
-        output_directory=str(output_directory),
-        coord_system_out=coord_frame,
-        reproject_function=reproject_interp,
-        tile_size=tile_size,
-        level=level,
-        threads=threads,
-        properties=hips_properties,
-    )
+    def build(directory: Path) -> None:
+        reproject_to_hips(
+            input_data,
+            output_directory=str(directory),
+            coord_system_out=coord_frame,
+            reproject_function=reproject_interp,
+            tile_size=tile_size,
+            level=level,
+            threads=threads,
+            properties=hips_properties,
+        )
 
-    _finalize_hips2d_properties(output_directory)
-    _copy_index_html(output_directory)
+    _write_hips2d(
+        output_directory, build,
+        compress=compress, compress_level=compress_level,
+    )
 
 
 def fits_to_hips_cube(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 from astropy.io import fits
 
 from conftest import _make_lwa_fits
@@ -123,6 +124,69 @@ class TestHealpixToHips:
         )
         assert (out_dir / "properties").exists()
         assert (out_dir / "index.html").exists()
+
+    def test_index_has_catalog_overlay(self, tmp_path):
+        nside = 8
+        out_dir = tmp_path / "hips_catalog"
+        healpix_to_hips(
+            np.ones(12 * nside**2, dtype=np.float32),
+            output_directory=out_dir,
+            threads=False,
+        )
+        index_html = (out_dir / "index.html").read_text()
+        assert "../catalogs/catalogs.json" in index_html
+        assert 'id="catalogSelect"' in index_html
+        assert "aladin.cds.unistra.fr" not in index_html
+
+    def test_compress_writes_int16_and_gzip_tiles(self, tmp_path):
+        nside = 8
+        rng = np.random.default_rng(0)
+        healpix_map = rng.normal(size=12 * nside**2).astype(np.float32)
+        healpix_map[:50] = np.nan
+
+        float_dir = tmp_path / "hips_float"
+        out_dir = tmp_path / "hips_int16"
+        healpix_to_hips(healpix_map, output_directory=float_dir, threads=False)
+        healpix_to_hips(
+            healpix_map, output_directory=out_dir, threads=False, compress=True,
+        )
+
+        assert not (tmp_path / "_hips_staging").exists()
+        props = (out_dir / "properties").read_text()
+        assert _bitpix_from_properties(props) == 16
+        assert "hips_pixel_cut" in props
+        assert "../catalogs/catalogs.json" in (out_dir / "index.html").read_text()
+
+        float_tiles = sorted(float_dir.glob("Norder*/Dir*/Npix*.fits"))
+        tiles = sorted(out_dir.glob("Norder*/Dir*/Npix*.fits"))
+        assert [t.relative_to(out_dir) for t in tiles] == [
+            t.relative_to(float_dir) for t in float_tiles
+        ]
+        for tile, float_tile in zip(tiles, float_tiles):
+            assert tile.with_name(tile.name + ".gz").is_file()
+            with fits.open(tile) as hdul:
+                assert hdul[0].header["BITPIX"] == 16
+                bscale = hdul[0].header["BSCALE"]
+                data = hdul[0].data
+            expected = fits.getdata(float_tile)
+            np.testing.assert_array_equal(np.isnan(data), np.isnan(expected))
+            finite = np.isfinite(expected)
+            np.testing.assert_allclose(
+                data[finite], expected[finite], atol=0.5 * bscale * 1.001,
+            )
+
+    def test_compress_refuses_existing_output(self, tmp_path):
+        nside = 8
+        out_dir = tmp_path / "hips_exists"
+        out_dir.mkdir()
+        with pytest.raises(FileExistsError):
+            healpix_to_hips(
+                np.ones(12 * nside**2, dtype=np.float32),
+                output_directory=out_dir,
+                threads=False,
+                compress=True,
+            )
+        assert not (tmp_path / "_hips_staging").exists()
 
 
 # ---------------------------------------------------------------------------

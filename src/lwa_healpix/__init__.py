@@ -20,6 +20,7 @@ from .hips import (
     fits_to_hips,
     fits_to_hips_cube,
     healpix_to_hips,
+    quantize_hips,
     upgrade_hips,
     upgrade_hips3d,
 )

@@ -32,6 +32,9 @@ dependencies = [
     "healpy>=1.16",
 ]
 
+[project.scripts]
+lwa-quantize-hips = "lwa_healpix.quantize_hips:main"
+
 [project.urls]
 Homepage = "https://github.com/ovro-lwa/lwa-healpix"
 "Bug Tracker" = "https://github.com/ovro-lwa/lwa-healpix/issues"

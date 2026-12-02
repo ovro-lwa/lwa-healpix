@@ -11,10 +11,11 @@
       #aladin-lite { width: 100%; height: 100vh; }
       #controls {
         position: absolute;
-        top: 50%;
+        bottom: 60px;
         right: 10px;
-        transform: translateY(-50%);
         z-index: 1000;
+        box-sizing: border-box;
+        width: 240px;
         background: rgba(255,255,255,0.9);
         padding: 12px;
         border-radius: 6px;
@@ -38,8 +39,14 @@
       .control-row input,
       .control-row select {
         flex: 1;
+        min-width: 0;
+        box-sizing: border-box;
         padding: 4px 6px;
         font-size: 13px;
+      }
+      .control-row .unit {
+        font-size: 13px;
+        color: #333;
       }
       .control-row input[type="number"] {
         max-width: 80px;
@@ -47,6 +54,15 @@
       .control-row button {
         padding: 4px 8px;
         font-size: 12px;
+      }
+      .catalog-option[hidden] {
+        display: none;
+      }
+      #catalogStatus {
+        font-size: 11px;
+        color: #555;
+        text-align: right;
+        max-width: 220px;
       }
     </style>
 </head>
@@ -71,6 +87,27 @@
         <option value="native">Native</option>
       </select>
     </div>
+    <div class="control-row">
+      <label for="catalogSelect">Catalog</label>
+      <select id="catalogSelect">
+        <option value="">None</option>
+      </select>
+    </div>
+    <div class="control-row catalog-option" hidden>
+      <label for="catFluxMin">Min flux</label>
+      <input id="catFluxMin" type="number" step="any" min="0" placeholder="none" />
+      <span class="unit">Jy</span>
+    </div>
+    <div class="control-row catalog-option" hidden>
+      <label for="catFluxMax">Max flux</label>
+      <input id="catFluxMax" type="number" step="any" min="0" value="1" placeholder="none" />
+      <span class="unit">Jy</span>
+    </div>
+    <div class="control-row catalog-option" hidden>
+      <label for="catMax">Max shown</label>
+      <input id="catMax" type="number" min="0" step="1000" value="200000" />
+    </div>
+    <div id="catalogStatus" class="catalog-option" hidden></div>
     <div class="control-row">
       <button id="resetBtn" type="button" style="width: 100%;">Reset All</button>
     </div>
@@ -128,6 +165,238 @@
     }
   }
 
+  // ---- Catalog overlay ---------------------------------------------------
+  // Catalogs live in ../catalogs/ next to the HiPS directories and are listed
+  // in catalogs.json (written by make_catalog_bin.py).
+  const CATALOG_INDEX = new URL('../catalogs/catalogs.json', location.href);
+  const CATALOG_STYLE = { color: '#000000', sourceSize: 10, shape: 'cross' };
+  const DEFAULT_MAX_SHOWN = 200000;
+  const DEFAULT_FLUX_MAX = '1';
+  const DTYPES = { f8: Float64Array, f4: Float32Array, u4: Uint32Array, i4: Int32Array, u2: Uint16Array, u1: Uint8Array };
+
+  const catalogSelect = document.getElementById('catalogSelect');
+  const catFluxMin = document.getElementById('catFluxMin');
+  const catFluxMax = document.getElementById('catFluxMax');
+  const catMax = document.getElementById('catMax');
+  const catalogStatus = document.getElementById('catalogStatus');
+  const catalogCache = new Map();   // id -> Promise of loaded catalog
+  let activeCatalog = null;         // loaded catalog currently shown
+  let overlay = null;               // Aladin catalog layer
+
+  async function loadCatalogList() {
+    try {
+      const response = await fetch(CATALOG_INDEX, { cache: 'no-cache' });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const entries = await response.json();
+      for (const entry of entries) {
+        const option = document.createElement('option');
+        option.value = entry.id;
+        option.textContent = entry.title || entry.id;
+        option.dataset.manifest = entry.manifest;
+        catalogSelect.appendChild(option);
+      }
+    } catch (err) {
+      console.warn('No catalog list available:', err);
+      catalogSelect.disabled = true;
+      catalogSelect.title = 'No catalogs found at ' + CATALOG_INDEX;
+    }
+  }
+
+  async function fetchCatalog(manifestUrl) {
+    const manifestResp = await fetch(manifestUrl, { cache: 'no-cache' });
+    if (!manifestResp.ok) throw new Error('manifest HTTP ' + manifestResp.status);
+    const manifest = await manifestResp.json();
+    const binUrl = new URL(manifest.bin, manifestUrl);
+    binUrl.searchParams.set('v', manifest.version);
+    const binResp = await fetch(binUrl);
+    if (!binResp.ok) throw new Error('data HTTP ' + binResp.status);
+    const buffer = await binResp.arrayBuffer();
+
+    const cols = {};
+    for (const col of manifest.columns) {
+      cols[col.name] = new DTYPES[col.dtype](buffer, col.offset, manifest.nrows);
+    }
+    const sortName = manifest.sort_column || (cols.lwa_flux ? 'lwa_flux' : null);
+    const sortCol = sortName ? cols[sortName] : null;
+    const order = new Uint32Array(manifest.nrows);
+    for (let i = 0; i < order.length; i++) order[i] = i;
+    if (sortCol) {
+      const key = i => (Number.isFinite(sortCol[i]) ? sortCol[i] : -Infinity);
+      order.sort((a, b) => key(b) - key(a));
+    }
+    // Names for each bit of bands_present (older manifests only list the LWA bands).
+    const bandNames = manifest.bands_present_names
+      || (manifest.bands_mhz || []).map(mhz => mhz + 'MHz');
+    return { manifest, cols, order, sortCol, bandNames, sources: [] };
+  }
+
+  function getCatalog(option) {
+    if (!catalogCache.has(option.value)) {
+      const promise = fetchCatalog(new URL(option.dataset.manifest, CATALOG_INDEX));
+      promise.catch(() => catalogCache.delete(option.value));
+      catalogCache.set(option.value, promise);
+    }
+    return catalogCache.get(option.value);
+  }
+
+  function bandsPresentText(catalogData, mask) {
+    const present = catalogData.bandNames.filter((name, bit) => (mask >>> bit) & 1);
+    return present.join(', ') || 'none';
+  }
+
+  function formatValue(value) {
+    if (typeof value !== 'number') return String(value);
+    if (Number.isInteger(value)) return String(value);
+    return Number.isFinite(value) ? value.toPrecision(5) : 'n/a';
+  }
+
+  function showSourcePopup(source) {
+    const c = source.data.catalog;
+    const i = source.data.row;
+    const cols = c.cols;
+    const rows = [];
+    for (const name of Object.keys(cols)) {
+      if (name === 'lwa_flux_band') continue;
+      let label = name;
+      let value;
+      if (name === 'ra' || name === 'dec') {
+        label = name === 'ra' ? 'RA' : 'Dec';
+        value = cols[name][i].toFixed(5) + '°';
+      } else if (name === 'bands_present' && c.bandNames.length) {
+        label = 'Bands present';
+        value = `<span class="lwa-bands">${bandsPresentText(c, cols[name][i])}</span>`;
+      } else if (name === 'lwa_flux') {
+        label = cols.lwa_flux_band ? `Total flux (${cols.lwa_flux_band[i]} MHz)` : 'Total flux';
+        value = formatValue(cols[name][i]) + ' Jy';
+      } else {
+        value = formatValue(cols[name][i]);
+      }
+      rows.push(`<tr><td>${label}</td><td>${value}</td></tr>`);
+    }
+    const title = cols.meta_id ? 'Source ' + cols.meta_id[i] : c.manifest.name;
+    aladin.showPopup(cols.ra[i], cols.dec[i], title,
+      '<div class="lwa-popup"><table>' + rows.join('') + '</table></div>');
+  }
+
+  // Aladin's popup is a fixed 200px wide; let catalog popups size to their content.
+  function addPopupStyle() {
+    const style = document.createElement('style');
+    style.textContent = `
+      .aladin-popup-container:has(.lwa-popup) { width: max-content; max-width: none; }
+      .lwa-popup table { border-collapse: collapse; }
+      .lwa-popup td { padding: 1px 6px; white-space: nowrap; }
+      .lwa-popup td:first-child { font-weight: bold; vertical-align: top; }
+      .lwa-popup .lwa-bands { display: inline-block; max-width: 34em; white-space: normal; }
+      .lwa-popup tr:nth-child(2n) { background-color: #ddd; }`;
+    document.head.appendChild(style);
+  }
+
+  function catalogSource(c, i) {
+    let source = c.sources[i];
+    if (!source) {
+      source = A.source(c.cols.ra[i], c.cols.dec[i], { row: i, catalog: c });
+      c.sources[i] = source;
+    }
+    return source;
+  }
+
+  function selectRows(c) {
+    const fluxMin = parseFloat(catFluxMin.value);
+    const fluxMax = parseFloat(catFluxMax.value);
+    const lo = c.sortCol && Number.isFinite(fluxMin) ? fluxMin : -Infinity;
+    const hi = c.sortCol && Number.isFinite(fluxMax) ? fluxMax : Infinity;
+    const maxShown = parseInt(catMax.value, 10);
+    const limit = Math.min(Number.isFinite(maxShown) && maxShown >= 0 ? maxShown : DEFAULT_MAX_SHOWN, c.order.length);
+    const rows = new Uint32Array(limit);
+    let n = 0;
+    for (let k = 0; k < c.order.length && n < limit; k++) {
+      const i = c.order[k];
+      if (c.sortCol && !(c.sortCol[i] >= lo && c.sortCol[i] <= hi)) continue;
+      rows[n++] = i;
+    }
+    return rows.subarray(0, n);
+  }
+
+  function renderCatalog() {
+    if (!overlay) return;
+    overlay.removeAll();
+    if (!activeCatalog) {
+      overlay.hide();
+      return;
+    }
+    const rows = selectRows(activeCatalog);
+    const sources = new Array(rows.length);
+    for (let k = 0; k < rows.length; k++) sources[k] = catalogSource(activeCatalog, rows[k]);
+    overlay.addSources(sources);
+    overlay.show();
+    catalogStatus.textContent =
+      `${rows.length.toLocaleString()} of ${activeCatalog.manifest.nrows.toLocaleString()} sources shown`;
+    updateUrl();
+  }
+
+  function updateUrl() {
+    const url = new URL(location.href);
+    // Only record values that differ from the defaults; an empty cfmax means "no limit".
+    const keep = (key, value, defaultValue) => {
+      if (!catalogSelect.value || value === defaultValue) url.searchParams.delete(key);
+      else url.searchParams.set(key, value);
+    };
+    keep('catalog', catalogSelect.value, '');
+    keep('cfmin', catFluxMin.value, '');
+    keep('cfmax', catFluxMax.value, DEFAULT_FLUX_MAX);
+    keep('cmax', catMax.value, String(DEFAULT_MAX_SHOWN));
+    if (url.href !== location.href) history.replaceState(history.state, '', url);
+  }
+
+  async function onCatalogChange() {
+    const option = catalogSelect.selectedOptions[0];
+    const enabled = Boolean(option && option.value);
+    document.querySelectorAll('.catalog-option').forEach(el => { el.hidden = !enabled; });
+    if (!enabled) {
+      activeCatalog = null;
+      renderCatalog();
+      updateUrl();
+      return;
+    }
+    catalogStatus.textContent = 'Loading…';
+    try {
+      const c = await getCatalog(option);
+      if (catalogSelect.value !== option.value) return;
+      activeCatalog = c;
+      catFluxMin.disabled = catFluxMax.disabled = !c.sortCol;
+      renderCatalog();
+    } catch (err) {
+      console.warn('Could not load catalog:', err);
+      catalogStatus.textContent = 'Could not load catalog: ' + err.message;
+    }
+  }
+
+  let renderTimer = null;
+  function scheduleRender() {
+    clearTimeout(renderTimer);
+    renderTimer = setTimeout(renderCatalog, 150);
+  }
+
+  async function initCatalogs() {
+    addPopupStyle();
+    overlay = A.catalog({ name: 'Catalog', ...CATALOG_STYLE, onClick: showSourcePopup });
+    aladin.addCatalog(overlay);
+    await loadCatalogList();
+
+    if (viewParams.has('cfmin')) catFluxMin.value = viewParams.get('cfmin');
+    if (viewParams.has('cfmax')) catFluxMax.value = viewParams.get('cfmax');
+    if (viewParams.has('cmax')) catMax.value = viewParams.get('cmax');
+    const wanted = viewParams.get('catalog');
+    if (wanted && Array.from(catalogSelect.options).some(o => o.value === wanted)) {
+      catalogSelect.value = wanted;
+      onCatalogChange();
+    }
+    catalogSelect.addEventListener('change', onCatalogChange);
+    catFluxMin.addEventListener('input', scheduleRender);
+    catFluxMax.addEventListener('input', scheduleRender);
+    catMax.addEventListener('input', scheduleRender);
+  }
+
   A.init.then(async () => {
     await loadDefaultCuts();
 
@@ -146,6 +415,7 @@
 
     window.aladin = aladin;
     window.A = A;
+    initCatalogs();
   }).catch(err => {
     console.error('Aladin initialization error:', err);
   });

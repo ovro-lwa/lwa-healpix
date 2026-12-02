@@ -3,7 +3,8 @@
 
 Fixes:
   * ``hips_pixel_bitpix`` (reproject labels float32 tiles as ``-64``)
-  * stale ``index.html`` that loads Aladin from the CDS CDN
+  * stale ``index.html`` that loads Aladin from the CDS CDN or lacks the
+    catalog overlay
 
 Requires a host with **read-write** access to the HiPS root (lwacalim09
 currently mounts ``/lustre`` read-only).
@@ -58,7 +59,8 @@ def main(argv: list[str] | None = None) -> int:
             text = props.read_text()
             needs_bitpix = "hips_pixel_bitpix" in text and " = -64" in text
         if index.is_file():
-            needs_index = "aladin.cds.unistra.fr" in index.read_text()
+            html = index.read_text()
+            needs_index = "aladin.cds.unistra.fr" in html or "catalogSelect" not in html
         elif not index.exists():
             needs_index = True
 
