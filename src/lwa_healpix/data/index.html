@@ -168,7 +168,28 @@
 </body>
 
 <script type="module">
-  import A from '/static/aladin.js';
+  // Prefer the local copy beside the HiPS directories; fall back to the CDS CDN,
+  // whose build is UMD (sets window.A) rather than an ES module.
+  const ALADIN_LOCAL = '../static/aladin.js';
+  const ALADIN_CDN = 'https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.js';
+
+  async function loadAladin() {
+    try {
+      return (await import(ALADIN_LOCAL)).default;
+    } catch (err) {
+      console.warn('Local Aladin not available, loading from CDN:', err);
+    }
+    await new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = ALADIN_CDN;
+      script.onload = resolve;
+      script.onerror = () => reject(new Error('Could not load Aladin from ' + ALADIN_CDN));
+      document.head.appendChild(script);
+    });
+    return window.A;
+  }
+
+  const A = await loadAladin();
 
   let aladin = null;
   const defaultConfig = { minCut: -1, maxCut: 10, colormap: 'cubehelix' };

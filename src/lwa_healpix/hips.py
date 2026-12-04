@@ -378,7 +378,8 @@ def upgrade_hips(
     Corrects ``hips_pixel_bitpix`` to match tile ``BITPIX`` (reproject writes
     float32 tiles but labels them ``-64``) and optionally refreshes
     ``index.html`` from the bundled viewer that loads Aladin from
-    ``/static/aladin.js`` instead of the CDS CDN.
+    ``../static/aladin.js`` (a ``static/`` directory beside the HiPS
+    directories), falling back to the CDS CDN if that is unavailable.
 
     Does not regenerate tiles.
 

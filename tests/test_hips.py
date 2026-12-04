@@ -98,8 +98,8 @@ class TestHealpixToHips:
         assert "hips_pixel_cut" in props
         assert _bitpix_from_properties(props) == -32
         index_html = (out_dir / "index.html").read_text()
-        assert "/static/aladin.js" in index_html
-        assert "aladin.cds.unistra.fr" not in index_html
+        assert "../static/aladin.js" in index_html
+        assert "<script src=\"https://aladin.cds.unistra.fr" not in index_html
 
     def test_norder_directories_exist(self, tmp_path):
         nside = 8
@@ -136,7 +136,7 @@ class TestHealpixToHips:
         index_html = (out_dir / "index.html").read_text()
         assert "../catalogs/catalogs.json" in index_html
         assert 'id="catalogSelect"' in index_html
-        assert "aladin.cds.unistra.fr" not in index_html
+        assert "<script src=\"https://aladin.cds.unistra.fr" not in index_html
 
     def test_compress_writes_int16_and_gzip_tiles(self, tmp_path):
         nside = 8
@@ -229,7 +229,7 @@ class TestFitsToHips:
         index_html = (out_dir / "index.html").read_text()
         assert "loadDefaultCuts" in index_html
         assert 'value="magma"' in index_html
-        assert "/static/aladin.js" in index_html
+        assert "../static/aladin.js" in index_html
 
     def test_output_from_fits_file(self, tmp_path):
         fpath = _make_lwa_fits(
@@ -476,5 +476,5 @@ class TestUpgradeHips:
         props = props_path.read_text()
         assert _bitpix_from_properties(props) == -32
         index_html = (out_dir / "index.html").read_text()
-        assert "/static/aladin.js" in index_html
-        assert "aladin.cds.unistra.fr" not in index_html
+        assert "../static/aladin.js" in index_html
+        assert "<script src=\"https://aladin.cds.unistra.fr" not in index_html
