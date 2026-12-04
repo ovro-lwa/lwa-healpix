@@ -55,6 +55,38 @@
         padding: 4px 8px;
         font-size: 12px;
       }
+      @media (max-width: 640px) {
+        #controls { width: min(240px, calc(100vw - 20px)); }
+      }
+      .controls-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        width: 100%;
+        background: none;
+        border: none;
+        padding: 0;
+        cursor: pointer;
+        font: inherit;
+        font-weight: 600;
+        font-size: 13px;
+        color: #333;
+      }
+      .controls-header .chevron {
+        display: inline-block;
+        transition: transform 0.2s;
+      }
+      #controls.collapsed .controls-header .chevron {
+        transform: rotate(-90deg);
+      }
+      .controls-body {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      #controls.collapsed .controls-body {
+        display: none;
+      }
       .catalog-option[hidden] {
         display: none;
       }
@@ -69,6 +101,10 @@
 
 <body>
   <div id="controls">
+    <button id="toggleControls" class="controls-header" type="button" aria-expanded="true" aria-controls="controlsBody">
+      Controls <span class="chevron">&#9662;</span>
+    </button>
+    <div id="controlsBody" class="controls-body">
     <div class="control-row">
       <label for="minCutInput">Min cut</label>
       <input id="minCutInput" type="number" step="any" value="-1" />
@@ -111,7 +147,23 @@
     <div class="control-row">
       <button id="resetBtn" type="button" style="width: 100%;">Reset All</button>
     </div>
+    </div>
   </div>
+  <script>
+    // Kept separate from the Aladin module so the toggle works even if Aladin fails to load.
+    (function () {
+      var controlsEl = document.getElementById('controls');
+      var toggleBtn = document.getElementById('toggleControls');
+      function setCollapsed(collapsed) {
+        controlsEl.classList.toggle('collapsed', collapsed);
+        toggleBtn.setAttribute('aria-expanded', String(!collapsed));
+      }
+      toggleBtn.addEventListener('click', function () {
+        setCollapsed(!controlsEl.classList.contains('collapsed'));
+      });
+      if (window.matchMedia('(max-width: 640px)').matches) setCollapsed(true);
+    })();
+  </script>
   <div id="aladin-lite"></div>
 </body>
 
